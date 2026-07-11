@@ -67,18 +67,18 @@ TARGET_URL = "https://pasino.com/"
 
 # XPaths configuration (with multiple fallback options)
 SELECTORS = {
-    # 1. The cryptocurrency container or selection text
+    # 1. The cryptocurrency select element
     "cryptocurrency": [
+        "//select[@id='cryptocurrency']",
+        "//*[@id='cryptocurrency']",
         "//select[@id='currency']",
         "//*[@id='currency']",
         "//*[contains(@class, 'crypto')]//select",
-        "//*[contains(@class, 'crypto')]//*[text()]",
+        "//*[text()='Cryptocurrency']/following::select[1]",
+        "//*[contains(translate(text(), 'CRYPTOCURRENCY', 'cryptocurrency'), 'cryptocurrency')]/following-sibling::select",
         "//button[contains(@class, 'dropdown')]//*[text()]",
-        "//*[contains(translate(text(), 'CRYPTOCURRENCY', 'cryptocurrency'), 'cryptocurrency')]/following-sibling::*[contains(@class, 'select') or contains(@class, 'dropdown')]//*[text()]",
-        "//*[contains(translate(text(), 'CRYPTOCURRENCY', 'cryptocurrency'), 'cryptocurrency')]/..//*[contains(@class, 'select') or contains(@class, 'dropdown')]",
-        "//*[text()='Cryptocurrency']/following::*[contains(@class, 'select') or contains(@class, 'dropdown')][1]",
-        # Fallback to search all text elements containing 'Tron'
-        "//*[self::div or self::span or self::button or self::p or self::option][translate(text(), 'TRON', 'tron')='tron']"
+        # Fallback to search option text directly
+        "//option[@selected='selected']"
     ],
     
     # 2. Base Bet Input
@@ -178,10 +178,17 @@ def find_element_with_fallbacks(driver, key):
 def check_value_match(actual, expected, name):
     """
     Compares two values, strips spaces, and prints logs.
+    Handles 'trx' and 'tron' matching as the same currency.
     """
     actual_clean = str(actual).strip().lower()
     expected_clean = str(expected).strip().lower()
     
+    # Special handle for Tron / TRX alias
+    if name.lower() == "cryptocurrency":
+        if actual_clean in ("trx", "tron") and expected_clean in ("trx", "tron"):
+            logging.info(f"✓ {name} OK: '{actual}'")
+            return True
+            
     match = actual_clean == expected_clean
     if match:
         logging.info(f"✓ {name} OK: '{actual}'")
@@ -340,6 +347,8 @@ def run_bot():
                                 crypto_val = select.first_selected_option.text.strip()
                             except Exception:
                                 crypto_val = crypto_elem.get_attribute("value") or ""
+                        elif crypto_elem.tag_name == "option":
+                            crypto_val = crypto_elem.text.strip()
                         else:
                             crypto_val = crypto_elem.text.strip()
                             if not crypto_val:
