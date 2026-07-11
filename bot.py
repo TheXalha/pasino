@@ -62,7 +62,7 @@ TARGET_BASE_BET = "0.00000100" # Expected Base Bet
 TARGET_PAYOUT = "2.20009"      # Expected Payout
 CHECK_INTERVAL_SECONDS = 5    # Time between checks
 
-# Target URL (Adjust if necessary, or the user can navigate manually)
+# Target URL
 TARGET_URL = "https://pasino.com/"
 
 # XPaths configuration (with multiple fallback options)
@@ -190,58 +190,82 @@ def check_value_match(actual, expected, name):
     return match
 
 # ---------------------------------------------------------------------------
-# IFRAME & CONTEXT MANAGER
+# WINDOWS / TABS / IFRAMES CONTEXT MANAGER
 # ---------------------------------------------------------------------------
-def switch_to_game_context(driver):
+def check_context_for_game(driver):
     """
-    Checks if the game elements are in the main page or inside an iframe.
-    If inside an iframe, switches the driver's focus to it.
-    Returns True if switched/already in context, False otherwise.
+    Helper to check if the game elements are present in the current window's context.
+    Scans the main page, and if not found, scans any iframes.
+    If found in an iframe, the driver remains focused on that iframe.
     """
-    # 1. First test if start_rolling_btn is in the current context
+    # 1. Check main page content first
     try:
-        # Check by id first (most reliable)
+        driver.switch_to.default_content()
         btn = driver.find_element(By.ID, "start_rolling_btn")
         if btn:
             return True
     except NoSuchElementException:
         pass
 
-    # 2. Switch back to the main document context to do a clean scan
-    driver.switch_to.default_content()
-
-    # Try main page again
+    # 2. Check iframes in this window
     try:
-        btn = driver.find_element(By.ID, "start_rolling_btn")
-        if btn:
-            return True
-    except NoSuchElementException:
-        pass
-
-    # 3. Scan all iframes on the page
-    iframes = driver.find_elements(By.TAG_NAME, "iframe")
-    if iframes:
-        logging.info(f"Page contains {len(iframes)} iframe(s). Scanning for game elements...")
+        iframes = driver.find_elements(By.TAG_NAME, "iframe")
         for idx, iframe in enumerate(iframes):
             try:
                 driver.switch_to.frame(iframe)
-                # Check if the start button exists inside this iframe
-                try:
-                    btn = driver.find_element(By.ID, "start_rolling_btn")
-                    if btn:
-                        logging.info(f"Found game elements inside iframe index [{idx}]. Context switched.")
-                        return True
-                except NoSuchElementException:
-                    pass
-                
+                btn = driver.find_element(By.ID, "start_rolling_btn")
+                if btn:
+                    logging.info(f"Game elements found inside iframe index [{idx}].")
+                    return True
                 # Switch back before trying the next iframe
-                driver.switch_to.default_content()
-            except Exception as e:
-                logging.debug(f"Error checking iframe index {idx}: {e}")
-                driver.switch_to.default_content()
+                driver.switch_to.parent_frame()
+            except Exception:
+                try:
+                    driver.switch_to.default_content()
+                except Exception:
+                    pass
+    except Exception:
+        pass
 
-    # If we got here, we couldn't find the button in the main page or any iframe
-    driver.switch_to.default_content()
+    # Switch back to default if not found
+    try:
+        driver.switch_to.default_content()
+    except Exception:
+        pass
+    return False
+
+def switch_to_game_context(driver):
+    """
+    Scans all open tabs/windows and all iframes inside those windows to lock onto the game.
+    """
+    # 1. Check current window handle first
+    if check_context_for_game(driver):
+        return True
+
+    # 2. Scan other open windows/tabs
+    original_handle = driver.current_window_handle
+    all_handles = driver.window_handles
+    
+    if len(all_handles) > 1:
+        logging.info(f"Detected {len(all_handles)} open tabs/windows. Scanning them for the game...")
+        for handle in all_handles:
+            if handle == original_handle:
+                continue
+            try:
+                driver.switch_to.window(handle)
+                if check_context_for_game(driver):
+                    logging.info(f"Switched focus to tab/window: '{driver.title}' ({driver.current_url})")
+                    return True
+            except Exception as e:
+                logging.debug(f"Error checking window handle {handle}: {e}")
+
+        # Switch back if not found in any other tab
+        try:
+            driver.switch_to.window(original_handle)
+            driver.switch_to.default_content()
+        except Exception:
+            pass
+
     return False
 
 # ---------------------------------------------------------------------------
@@ -255,7 +279,6 @@ def run_bot():
     options.add_argument("--disable-gpu")
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
-    # Custom user-agent
     options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
     # WebDriver setup using webdriver-manager
@@ -277,30 +300,17 @@ def run_bot():
         
         while True:
             try:
-                # Always attempt to switch to the correct iframe / main page context first
+                # Swich to the correct tab and iframe where the game is located
                 in_context = switch_to_game_context(driver)
                 
                 if not in_context:
-                    logging.warning("İzleme Butonu ('START ROLLING') bulunamadı! Sayfa yüklenmemiş veya selector güncellenmiş olabilir.")
-                    logging.info("Hata tespiti için ana sayfa elementleri listeleniyor:")
+                    logging.warning("İzleme Butonu ('START ROLLING') bulunamadı! Sayfa yüklenmemiş, selector güncellenmiş veya oyun yan sekmede kalmış olabilir.")
+                    logging.info(f"Toplam açık sekme sayısı: {len(driver.window_handles)}")
+                    logging.info("Hata tespiti için aktif sekmenin elementleri listeleniyor:")
                     dump_page_elements(driver)
-                    
-                    # Also list available frames
-                    iframes = driver.find_elements(By.TAG_NAME, "iframe")
-                    logging.info(f"Sayfadaki toplam iframe sayısı: {len(iframes)}")
-                    for idx, iframe in enumerate(iframes):
-                        try:
-                            src = iframe.get_attribute("src") or "src yok"
-                            id_attr = iframe.get_attribute("id") or "id yok"
-                            name_attr = iframe.get_attribute("name") or "name yok"
-                            logging.info(f"  Iframe [{idx}] -> ID: {id_attr} | Name: {name_attr} | Src: {src}")
-                        except Exception:
-                            pass
-                    
                     time.sleep(10)
                     continue
                 
-                # We are now in the correct game context (inside the correct iframe or main document)
                 # Find the "START ROLLING" button using our fallback selectors
                 btn = find_element_with_fallbacks(driver, "start_rolling_btn")
                 
@@ -311,12 +321,8 @@ def run_bot():
                     continue
                 
                 # Check button state
-                # Check if it has a class like 'hidden' or 'd-none', or if it is not displayed
                 btn_class = btn.get_attribute("class") or ""
                 btn_style = btn.get_attribute("style") or ""
-                
-                # In Bootstrap, a button is hidden if it has the 'hidden' class or 'd-none'
-                # Also check if another button like 'stop_rolling_btn' is visible instead
                 is_start_visible = btn.is_displayed() and "hidden" not in btn_class and "display: none" not in btn_style
                 
                 if is_start_visible:
@@ -327,7 +333,6 @@ def run_bot():
                     crypto_val = ""
                     
                     if crypto_elem:
-                        # If it is a <select> element, get selected option text
                         if crypto_elem.tag_name == "select":
                             from selenium.webdriver.support.ui import Select
                             try:
@@ -370,12 +375,6 @@ def run_bot():
                 logging.warning("Stale element hatası alındı. Sayfa yenilenmiş olabilir, bir sonraki döngüde tekrar denenecek.")
             except Exception as e:
                 logging.error(f"Döngü sırasında beklenmeyen bir hata oluştu: {e}")
-                
-            # Switch back to default context at the end of each iteration to prevent state issues
-            try:
-                driver.switch_to.default_content()
-            except Exception:
-                pass
                 
             time.sleep(CHECK_INTERVAL_SECONDS)
             
